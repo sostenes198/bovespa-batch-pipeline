@@ -1,20 +1,30 @@
+import sys
+from pathlib import Path
+
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 from airflow.providers.amazon.aws.operators.glue_crawler import GlueCrawlerOperator
 from airflow.exceptions import AirflowSkipException
 from datetime import datetime, timedelta
 import yfinance as yf
-import pandas as pd
 import boto3
-from botocore.exceptions import ClientError
 
-# --- CONFIGURATION ---
-BUCKET_NAME = "challange-2-pipeline-batch-bovespa-datalake"
-GLUE_CRAWLER_ROLE_ARN = "arn:aws:iam::ACCOUNT_ID:role/challange-2-pipeline-batch-bovespa-glue"
-GLUE_DB_NAME = "db_b3_stocks_raw"
-CRAWLER_NAME = "crawler_raw_b3_stock_daily_update"
-TICKER_LIST = ['PETR4.SA', 'VALE3.SA', 'ITUB4.SA', 'BBDC4.SA', 'WEGE3.SA']
-AWS_REGION = "us-east-1"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from pipeline.config import (  # noqa: E402
+    AWS_REGION,
+    BUCKET_NAME,
+    CRAWLER_NAME,
+    GLUE_CRAWLER_ROLE_ARN,
+    GLUE_DB_RAW,
+    TICKERS,
+)
+from pipeline.raw import transform_data  # noqa: E402
+
+GLUE_DB_NAME = GLUE_DB_RAW
+TICKER_LIST = TICKERS
 
 AWS_TAGS = {
     "Project": "challange-2-pipeline-batch-bovespa",
@@ -53,43 +63,6 @@ def extract_data(tickers, execution_date):
     except Exception as e:
         print(f"❌ Error connecting to yfinance: {e}")
         raise
-
-
-def transform_data(df_raw, execution_date):
-    """
-    Limpa os dados, remove a coluna de Data problemática (Nanosegundos)
-    e adiciona a data de referência (Partition Key).
-    """
-    if df_raw.empty:
-        print("⚠️ No data found (likely weekend or holiday).")
-        return None
-
-    try:
-        # 1. Empilha os Tickers para ficar tabular
-        df_clean = df_raw.stack(level=0).reset_index()
-
-        # 2. Renomeia colunas dinâmicas
-        cols = df_clean.columns
-        # O yfinance geralmente cria uma coluna 'Date' no reset_index ou 'level_1'
-        if 'level_1' in cols:
-            df_clean.rename(columns={'level_1': 'Ticker'}, inplace=True)
-        elif 'Ticker' not in cols:
-            # Tenta pegar a segunda coluna que geralmente é o Ticker
-            df_clean.rename(columns={cols[1]: 'Ticker'}, inplace=True)
-
-        # 3. CRÍTICO: Remover a coluna 'Date' original que tem nanosegundos
-        # O Glue odeia essa coluna vinda do Pandas. Vamos removê-la.
-        if 'Date' in df_clean.columns:
-            df_clean = df_clean.drop(columns=['Date'])
-            print("✅ Coluna 'Date' (nanosegundos) removida com sucesso.")
-
-        # 4. Adiciona a data de referência (String YYYY-MM-DD)
-        # Essa será nossa chave de partição e data oficial
-        df_clean['reference_date'] = execution_date
-
-        return df_clean
-    except Exception as e:
-        raise ValueError(f"Error transforming data: {e}")
 
 
 def run_etl_process(**context):
@@ -160,7 +133,7 @@ with DAG(
         default_args=default_args,
         description='Daily B3 Stocks ETL + Glue Infra',
         schedule_interval='0 22 * * *',
-        catchup=True,
+        catchup=False,
         max_active_runs=1,
         tags=['b3', 's3', 'raw'],
 ) as dag:

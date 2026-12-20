@@ -21,8 +21,8 @@ Aqui está a sua documentação completa e atualizada. Adicionei a **Seção 6**
 6. **Network Settings:**
 * Crie um novo **Security Group**.
 * **Inbound Rules (Entrada):**
-* `SSH (22)` -> `My IP` (Para sua segurança) ou `0.0.0.0/0`.
-* `Custom TCP (8080)` -> `0.0.0.0/0` (Para acessar o Airflow).
+* `SSH (22)` -> `My IP`.
+* `Custom TCP (8080)` -> `My IP`. Abra para outro endereço só enquanto alguém precisar ver a UI, e feche depois.
 
 
 
@@ -165,15 +165,15 @@ airflow users create \
     --lastname User \
     --role Admin \
     --email admin@example.com \
-    --password CHOOSE_A_PASSWORD
+    --password 'CHOOSE_A_PASSWORD'
 
 airflow users create \
     --username visitante \
     --firstname Visitante \
     --lastname Leitor \
     --role Viewer \
-    --email visitante@exemplo.com
-    --password CHOOSE_A_PASSWORD
+    --email visitante@exemplo.com \
+    --password 'CHOOSE_A_PASSWORD'
 
 ```
 
