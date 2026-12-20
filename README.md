@@ -1,133 +1,122 @@
-# Tech Challenge Fase 2 - Pipeline Batch Bovespa 📈
+**English** | [Português (Brasil)](README.pt-BR.md)
 
-Este projeto compõe a entrega da Fase 2 da Pós Tech, focando na construção de um pipeline de Engenharia de Dados completo para ingestão, processamento e análise de dados da Bolsa de Valores (B3).
+# B3 Daily Batch Pipeline
 
-O objetivo é extrair dados de ações, armazená-los em um Data Lake na AWS, processá-los automaticamente através de uma arquitetura orientada a eventos e disponibilizá-los para consulta analítica.
+[![CI](https://github.com/sostenes198/bovespa-batch-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/sostenes198/bovespa-batch-pipeline/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12-blue)
+![AWS](https://img.shields.io/badge/AWS-S3%20Glue%20Athena-FF9900)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-## 🏛️ Arquitetura da Solução
+A daily batch path for five B3 stocks. Airflow on an EC2 instance pulls the session from Yahoo Finance, writes Parquet to S3, and an S3 event starts a Glue job through SQS and Lambda. Athena reads the refined table.
 
-A solução utiliza uma abordagem híbrida com orquestração via **Apache Airflow** (IaaS) e processamento **Serverless** na AWS.
+The repository is the pipeline code, the tests, and the runbook. The AWS resources were created in the console. There is no Terraform.
+
+Originally built as the Phase 2 challenge of the FIAP Pos-Tech in Machine Learning Engineering, then cleaned up: the transform is unit tested, the public Airflow address and the embedded passwords are gone, and the resource names that already exist in AWS were left as they are.
+
+## What the refined table adds
+
+![Close and 3-day moving average produced by the refined transform](docs/assets/refined-sample.png)
+
+The lines above are a synthetic sample passed through `refine_quotes`, the same function the Glue job runs. They are not a market download. For each ticker the function adds:
+
+| Column | Rule |
+|---|---|
+| `media_movel_3d` | Trailing 3-session average of the close. The first sessions use whatever history exists. |
+| `volume_medio_historico` | Average volume of that ticker across the rows in the batch. |
+| `amplitude_valor` | High minus low. |
+| `ano`, `mes`, `dia` | Partition columns taken from the session date. |
+
+Rows with a date that does not parse are dropped. Source columns are matched case-insensitively, because Yahoo Finance emits `Open` and `Close` and the lake stores them in lower case.
+
+Regenerate the figure with `python tools/render_sample_chart.py`. The rows are also in [docs/assets/refined-sample.csv](docs/assets/refined-sample.csv).
+
+## Architecture
 
 ```mermaid
----
-config:
-  layout: dagre
----
-flowchart TB
- subgraph Ingestion_Layer["Ingestão e Orquestração"]
-        AF["Apache Airflow<br>(EC2 + Elastic IP)"]
-        YF["API yfinance"]
-        S3_RAW[("Bucket S3<br>/raw")]
-  end
- subgraph Data_Lake["AWS S3 Data Lake"]
-        S3_REF[("Bucket S3<br>/refined<br>/raw")]
-  end
- subgraph Event_Driven["Eventos e Gatilhos"]
-        SQS["Amazon SQS<br>Fila de Notificação"]
-        LAM["AWS Lambda<br>Trigger Glue"]
-  end
- subgraph Processing_Layer["Processamento ETL"]
-        GLUE_CRAWLER["Glue Crawler<br>Catalogação Raw"]
-        GLUE_JOB["AWS Glue Job<br>Spark ETL"]
-        GLUE_CAT["Glue Data Catalog"]
-  end
- subgraph Analytics_Layer["Análise"]
-        ATH["Amazon Athena"]
-        USER(("Analista"))
-  end
-    AF -- Extrai Dados Diários --> YF
-    AF -- Salva Parquet --> S3_RAW
-    S3_RAW -- Evento de Upload --> SQS
-    SQS -- Lê Mensagem --> LAM
-    S3_RAW -.-> GLUE_CRAWLER
-    LAM -- Inicia Job --> GLUE_JOB
-    GLUE_CRAWLER -- Atualiza Metadados --> GLUE_CAT
-    GLUE_JOB -- Lê Dados --> S3_RAW
-    GLUE_JOB -- Transforma & Particiona --> S3_REF
-    GLUE_JOB -- Atualiza Metadados --> GLUE_CAT
-    ATH -- Consulta SQL --> S3_REF
-    USER -- Executa Query --> ATH
+flowchart LR
+    subgraph ingest [Ingest]
+        AF["Airflow on EC2<br/>22:00 UTC"]
+        YF["Yahoo Finance"]
+        RAW[("S3 raw/b3_stocks")]
+    end
+    subgraph trigger [Trigger]
+        SQS["SQS"]
+        LAM["Lambda<br/>reserved concurrency 1"]
+    end
+    subgraph process [Refine]
+        GLUE["Glue job"]
+        REF[("S3 refined/b3_stocks")]
+        CAT["Glue Data Catalog"]
+    end
+    ATH["Athena"]
+    AF --> YF --> AF
+    AF --> RAW
+    AF --> CRAWL["Glue Crawler<br/>db_b3_stocks_raw"]
+    RAW --> SQS --> LAM --> GLUE
+    GLUE --> REF
+    GLUE --> CAT
+    ATH --> REF
 ```
 
-## 🛠️ Tecnologias Utilizadas
+Tickers: `PETR4.SA`, `VALE3.SA`, `ITUB4.SA`, `BBDC4.SA`, `WEGE3.SA`.
 
-* **Infraestrutura:** EC2, S3, Airflow, Glue, Athena, SQS
-* **Orquestração:** Apache Airflow (Instalado direto na EC2).
-* **Linguagens:** Python (Boto3, PySpark, yfinance).
-* **Processamento & ETL:** AWS Glue (Spark), AWS Lambda.
-* **Mensageria:** Amazon SQS.
-* **Analytics:** Amazon Athena, AWS Glue Data Catalog.
+## Decisions
 
-## 🚀 Detalhamento da Implementação
+- **SQS sits between S3 and Lambda.** A burst of object-created events waits in the queue instead of depending on a single synchronous invoke.
+- **The Lambda concurrency is 1.** The Glue job reads the whole `raw/b3_stocks/` prefix, so a second start would redo the same work. If Glue answers that a run is already active, the message is acknowledged and not retried.
+- **The window math is pandas inside the Glue job.** A day of five tickers does not need a Spark shuffle. Spark still reads and writes the Parquet and registers the table. The pandas function is what the tests run.
+- **`catchup` is off.** The DAG id is `b3_stock_to_s3_raw_pipeline` and the schedule is `0 22 * * *`. A backfill is started from the Airflow UI on purpose, not by un-pausing the DAG.
+- **Names that already exist were not renamed.** The bucket, the Glue job and the IAM role still use the original spelling `challange-2-pipeline-batch-bovespa`. Renaming them would point the code at resources that are not there.
+- **The stack is not described as code.** Recreating it means following [ec2/airflow/airflow.md](ec2/airflow/airflow.md) and the catalog notes in [s3/datalake.md](s3/datalake.md). The role ARN comes from `GLUE_CRAWLER_ROLE_ARN`.
 
-### 1. Ingestão de Dados (Airflow na EC2)
+## Layout
 
-* **Provisionamento:** Uma instância EC2 foi configurada com um IP Elástico fixo para hospedar o Apache Airflow.
-* **DAG de Extração:** Foi desenvolvido um script Python (DAG) `dag_b3_stock_to_s3_raw_pipeline.py` que utiliza a biblioteca `yfinance` para buscar dados diários de ações selecionadas da B3.
-* **Armazenamento Raw:** Os dados brutos são salvos diretamente no bucket S3 na pasta `raw/`, em formato Parquet.
+```
+pipeline/            Raw flatten, refined metrics, SQS-to-Glue trigger
+lambda/handler.py    AWS entry point. Package it with the pipeline directory.
+glue/glue_etl.py     Glue job. Ship it with the pipeline package as extra Python files.
+ec2/airflow/         DAG and the EC2 setup notes
+tools/               Renders the sample chart
+tests/               No AWS account required
+```
 
-### 2. Catalogação da Camada Raw
+## Run the tests
 
-* Um **AWS Glue Crawler** foi configurado para varrer a pasta `raw/`. Isso permite que, mesmo antes do processamento, os dados brutos possam ser inspecionados 
-via SQL no Athena para validação de integridade, sendo trigado pela `dag` `dag_b3_stock_to_s3_raw_pipeline` durante o processo de extração dos dados. 
-* Dadaos catalogados em `db_b3_stocks_raw` `tb_b3_stocks`
+Python 3.11 or newer.
 
-### 3. Arquitetura Orientada a Eventos (S3 ➔ SQS ➔ Lambda)
+```bash
+pip install -e ".[dev]"
+ruff check pipeline tests lambda tools
+pytest
+```
 
-Para garantir desacoplamento e resiliência, não acionamos o ETL diretamente.
+CI on GitHub Actions does the same on Python 3.12.
 
-* **S3 Event Notification:** Configurado para disparar sempre que um novo objeto é criado (`PutObject`) na pasta `raw/`.
-* **Amazon SQS:** Atua como um buffer. As notificações do S3 são enviadas para uma fila SQS. Isso garante que nenhum evento seja perdido caso haja picos de ingestão.
-* **AWS Lambda:** Uma função consome as mensagens da fila SQS. Foi configurada com **concorrência reservada = 1** para garantir processamento sequencial e controlado, evitando sobrecarga no Glue. A Lambda é responsável por iniciar o Job ETL.
+## Run the pipeline
 
-### 4. Processamento ETL (AWS Glue)
+1. Create the bucket and the Glue role. Put the role ARN in `GLUE_CRAWLER_ROLE_ARN` (see `.env.example`). The raw objects expire after 15 days, as noted in `s3/datalake.md`.
+2. Install Airflow on the EC2 instance with [ec2/airflow/airflow.md](ec2/airflow/airflow.md). Open SSH and port 8080 to your own IP. The UI address is the Elastic IP you allocate.
+3. Point `PYTHONPATH` at this repository and the Airflow DAG folder at `ec2/airflow`. The DAG file imports `pipeline`.
+4. Unpause `b3_stock_to_s3_raw_pipeline`.
+5. The upload to `raw/b3_stocks/` notifies SQS, the Lambda starts `challange-2-pipeline-batch-bovespa-glue-etl`, and the job writes `refined/b3_stocks/` partitioned by `ano`, `mes`, `dia` and `codigo_acao`.
 
-Provisionaod job Spark no AWS Glue que realiza:
+The Lambda zip needs `handler.py` at the root and the `pipeline` package beside it. The Glue job needs `glue/glue_etl.py` plus the same package on `--extra-py-files`.
 
-1. **Leitura:** Carrega os dados da camada `raw`.
-2. **Transformações:**
-   * Renomeação de colunas (tradução para PT-BR).
-   * Cálculo de **Média Móvel de 3 dias** (Window Functions).
-   * Cálculo de **Amplitude Diária** (Máxima - Mínima).
-   * Cálculo de **Volume Médio Histórico**.
+### Athena
 
-3. **Particionamento:** Os dados são enriquecidos com colunas de ano, mês e dia.
-4. **Escrita (Refined):** Os dados transformados são salvos na pasta `refined/` do S3, particionados por `ano`, `mes`, `dia` e `codigo_acao`.
-5. **Catalogação Automática:** O script força a atualização do Data Catalog (`enableUpdateCatalog`), garantindo que a tabela `tb_b3_stocks` no Athena esteja sempre sincronizada com os arquivos novos, no database `db_b3_stocks`
-
-### 5. Camada de Análise (OLAP)
-
-Os dados refinados estão disponíveis no **Amazon Athena**. Analistas podem executar consultas SQL complexas diretamente no Data Lake sem necessidade de provisionar bancos de dados tradicionais.
-
----
-
-## 👣 Como Executar
-
-1. Acesse o Airflow ([http://SEU_IP_ELASTICO:8080/](http://SEU_IP_ELASTICO:8080/)) e ative a DAG `bovespa_ingestion`.
-2. Aguarde a execução da task de ingestão.
-3. Verifique o Bucket S3 na pasta `raw/` para confirmar a chegada do arquivo.
-4. Acompanhe no console da AWS o acionamento da Lambda e o status `Running` do Job no AWS Glue.
-5. Após a conclusão, acesse o Amazon Athena e execute:
-* Para visualização dados brutos:
 ```sql
-SELECT * FROM "db_b3_stocks_raw"."tb_b3_stocks" LIMIT 10;
+SELECT * FROM db_b3_stocks_raw.tb_b3_stocks LIMIT 10;
 ```
-* Para visualização dados refinados:
+
 ```sql
-SELECT * FROM "db_b3_stocks"."tb_b3_stocks" LIMIT 10;
+SELECT codigo_acao, data, valor_fechamento, media_movel_3d, amplitude_valor
+FROM db_b3_stocks.tb_b3_stocks
+WHERE ano = '2024' AND mes = '01'
+ORDER BY codigo_acao, data;
 ```
 
-## 📋 Requisitos Atendidos (Checklist)
+If a new partition does not show up, run `MSCK REPAIR TABLE db_b3_stocks.tb_b3_stocks`.
 
-| Requisito | Status | Solução Implementada |
-| --- | --- | --- |
-| **1. Scrap de dados B3** | ✅ | DAG no Airflow com `yfinance`. |
-| **2. Ingestão no S3 (Raw/Parquet)** | ✅ | Salvo em `s3://.../raw/` via Boto3. |
-| **3. Bucket acionar Lambda** | ✅ | Trigger S3 -> SQS -> Lambda. |
-| **4. Lambda iniciar Glue** | ✅ | Lambda Python (Boto3) chama `start_job_run`. |
-| **5. Glue Transformations (A, B, C)** | ✅ | Spark: `avg()` (A), `withColumnRenamed` (B), `Window Functions` (C). |
-| **6. Salvar em Refined/Particionado** | ✅ | Partição: `ano/mes/dia/codigo_acao`. |
-| **7. Catalogar no Glue Catalog** | ✅ | `enableUpdateCatalog: True` e `create_table` no script. |
-| **8. Consulta via Athena** | ✅ | Tabela `db_b3_stocks.tb_b3_stocks` acessível via SQL. |
+## License
 
----
+[MIT](LICENSE) © 2026 Sóstenes Gonçalves de Souza
