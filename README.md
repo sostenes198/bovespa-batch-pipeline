@@ -1,5 +1,7 @@
 **English** | [Português (Brasil)](README.pt-BR.md)
 
+<img src="docs/assets/banner.png" alt="B3 batch pipeline. Daily prices from Airflow to Athena." width="100%">
+
 # B3 Daily Batch Pipeline
 
 [![CI](https://github.com/sostenes198/bovespa-batch-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/sostenes198/bovespa-batch-pipeline/actions/workflows/ci.yml)
