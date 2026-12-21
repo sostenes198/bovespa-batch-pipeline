@@ -1,6 +1,6 @@
 **English** | [Português (Brasil)](README.pt-BR.md)
 
-<img src="docs/assets/banner.png" alt="B3 batch pipeline. Airflow, S3, Lambda, Glue and Athena." width="100%">
+<img src="docs/assets/banner.png" alt="B3 batch pipeline. Airflow, S3, SQS, Lambda, Glue, Athena. Daily prices for five B3 stocks, refined with a 3-session moving average and the day's range." width="100%">
 
 # B3 Daily Batch Pipeline
 
